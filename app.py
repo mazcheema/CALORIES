@@ -102,9 +102,11 @@ foods.update(custom)
 
 
 def calculate(p):
-    if not p or p["age"] < 18 or p["status"] != "Neither":
+    if not p or p.get("paused") or p["age"] < 18 or p["status"] != "Neither":
         return None
     w, h, a = p["kg"], p["cm"], p["age"]
+    if p.get("sex") not in ("Male", "Female"):
+        return None
     offset = 5 if p["sex"] == "Male" else -161
     rest = 10*w + 6.25*h - 5*a + offset
     factor = factors[p["activity"]]
@@ -121,19 +123,37 @@ def calculate(p):
 
 
 def profile():
+    if state.pop("profile_saved", False):
+        st.success("Profile saved.")
     p = db.get("profile", {})
+    genders = ["Male", "Female", "Nonbinary", "Self-describe", "Prefer not to say"]
+    gender = st.radio("Gender", genders, genders.index(p.get("gender", "Prefer not to say")),
+                      horizontal=True)
+    description = ""
+    if gender == "Self-describe":
+        description = st.text_input("Your gender (optional)", p.get("description", ""), max_chars=60)
     age = st.number_input("Age in years", 0, 120, p.get("age"), placeholder="Enter age")
-    status = st.selectbox("Pregnancy or breastfeeding",
-                          ["Neither", "Pregnant", "Breastfeeding", "Unsure"],
-                          index=["Neither", "Pregnant", "Breastfeeding", "Unsure"].index(p.get("status","Unsure")))
+    options = ["Neither", "Pregnant", "Breastfeeding", "Unsure"]
+    status = st.selectbox("Pregnancy or breastfeeding", options,
+                          index=options.index(p["status"]) if p else None,
+                          placeholder="Choose an option",
+                          format_func=lambda x: "Neither / not applicable" if x == "Neither" else x)
+    formulas = ["Male", "Female", "Track food without a target"]
+    default = p.get("sex") if gender == p.get("gender") else gender
+    sex = st.radio("Mifflin–St Jeor formula", formulas,
+                   formulas.index(default) if default in formulas else 2,
+                   key="formula_" + gender, horizontal=True)
+    st.caption("The equation has two versions. Choose either independently of gender, "
+               "or track meals without a target. A dietitian can help if you're unsure.")
     if age is None or age < 18 or status != "Neither":
-        st.info("Targets require a confirmed adult profile without pregnancy or breastfeeding. "
-                "Please consult a registered dietitian for individual guidance.")
-        if p:
-            db.pop("profile")
+        if p and not p.get("paused"):
+            p["paused"] = True
             st.rerun()
+        if age is None or status is None:
+            st.info("Enter your age and choose a status to continue.")
+        else:
+            st.info("Targets are unavailable for this profile. Please consult a registered dietitian.")
         return
-    sex = st.radio("Sex for equation", ["Female", "Male"], int(p.get("sex") == "Male"), horizontal=True)
     kg = st.number_input("Weight (kg)", 20., 400., p.get("kg", 70.), .1)
     height = p.get("cm", 170.)
     if st.radio("Height unit", ["cm", "ft / in"], horizontal=True) == "cm":
@@ -150,15 +170,18 @@ def profile():
     activity = st.selectbox("Activity", list(factors), list(factors).index(p.get("activity","Sedentary")),
                             format_func=lambda x: f"{x} · × {factors[x]}")
     goal = st.radio("Goal", list(goals), list(goals).index(p.get("goal","Maintain")), horizontal=True)
-    draft = dict(age=age, status=status, sex=sex, kg=kg, cm=cm, activity=activity, goal=goal)
+    draft = dict(gender=gender, description=description, age=age, status=status, sex=sex, kg=kg, cm=cm, activity=activity, goal=goal)
     target = calculate(draft)
     if target:
         st.write(target[1])
+    elif sex == formulas[2]:
+        st.info("Food logging and nutrient totals will remain available.")
     else:
         st.info("This estimate falls below the app’s 1,800 kcal cutoff or requests loss at low BMI. "
                 "Please consult a registered dietitian.")
     if st.button("Save profile", type="primary", width="stretch"):
         db["profile"] = draft
+        state.profile_saved = True
         st.rerun()
 
 
