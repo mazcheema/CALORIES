@@ -99,6 +99,26 @@ db = state.db
 log = db.setdefault("log", {})
 custom = db.setdefault("foods", {})
 foods.update(custom)
+CATEGORIES = {
+    "Bread & grains": ['Roti', 'Paratha', 'Naan', 'Chawal', 'Bread', 'Oats'],
+    "Rice dishes": ['Chicken biryani', 'Chicken pulao', 'Khichdi'],
+    "Daal & beans": ['Daal masoor', 'Daal moong', 'Chana daal', 'Cholay', 'Rajma'],
+    "Meat & fish": ['Chicken salan', 'Chicken karahi', 'Chicken tikka', 'Chicken breast', 'Beef keema', 'Seekh kebab', 'Haleem', 'Nihari', 'Fish grilled'],
+    "Vegetables": ['Aloo gobi', 'Bhindi', 'Palak', 'Mixed sabzi', 'Kachumber'],
+    "Dairy & drinks": ['Dahi', 'Raita', 'Milk', 'Chai', 'Lassi'],
+    "Eggs": ['Egg boiled', 'Omelette'],
+    "Fruit & nuts": ['Banana', 'Apple', 'Mango', 'Guava', 'Orange', 'Dates', 'Almonds', 'Peanuts'],
+    "Snacks & sweets": ['Samosa', 'Pakora', 'Kheer', 'Gulab jamun'],
+    "Oil & sugar": ['Ghee', 'Cooking oil', 'Sugar'],
+}
+
+if custom:
+    CATEGORIES["My foods"] = list(custom)
+recent = list(dict.fromkeys(row[1] for date_key in sorted(log, reverse=True)
+                            for row in reversed(log[date_key])))[:10]
+if recent:
+    CATEGORIES["Recently logged"] = recent
+
 
 
 def calculate(p):
@@ -204,6 +224,9 @@ def dashboard(day):
     else:
         st.caption("No target. Check Profile or consult a registered dietitian.")
     st.write(f"**Protein** {protein:.1f} g　 ·　 **Carbs** {carbs:.1f} g　 ·　 **Fat** {fat:.1f} g")
+
+
+def trend(day):
     dates = [day-timedelta(days=i) for i in reversed(range(7))]
     st.subheader("Last 7 days")
     st.bar_chart({"Date": [str(d) for d in dates], "kcal": [totals(d)[0] for d in dates]},
@@ -212,19 +235,58 @@ def dashboard(day):
 
 
 def diary(day):
+    st.subheader("🍽️  Food log")
     rows = log.get(str(day), [])
     choice = st.selectbox("Add or change an entry", range(len(rows)+1),
                           format_func=lambda i: f"{i}. {rows[i-1][0]} · {rows[i-1][1]}" if i else "New entry",
                           key=f"pick{day}_{len(rows)}")
     meal, name, count = rows[choice-1] if choice else ("Breakfast", "Roti", 1.)
     prefix = f"{day}_{choice}_{len(rows)}"
-    meal = st.selectbox("Meal", meals, meals.index(meal), key=prefix+"m")
-    names = sorted(foods)
-    name = st.selectbox("Food", names, names.index(name), key=prefix+"f")
-    unit, grams, kcal, protein, carbs, fat = foods[name]
-    count = st.number_input(f"Servings · {unit} ({grams:g} g)", .01, 100., float(count), .25, key=prefix+"q")
-    st.caption(f"{grams*count:g} g · {kcal*count:.1f} kcal · Protein {protein*count:.1f} g · "
-               f"Carbs {carbs*count:.1f} g · Fat {fat*count:.1f} g")
+    meal = st.radio("Meal", meals, meals.index(meal), key=prefix+"m", horizontal=True)
+    with st.container(border=True):
+        left, right = st.columns([2, 3])
+        category = left.selectbox("Browse by category", ["All foods", *CATEGORIES], key=prefix+"cat")
+        options = CATEGORIES.get(category, foods)
+        names = list(options) if category == "Recently logged" else sorted(options, key=str.casefold)
+        name = right.selectbox(
+            f"Search {len(names)} foods", names, names.index(name) if name in names else 0,
+            format_func=lambda n: f"{n} · {foods[n][2]:g} kcal",
+            key=prefix+"food"+category)
+        unit, grams, kcal, protein, carbs, fat = foods[name]
+        st.text(f"{name}  •  {unit}  •  {grams:g} g per serving")
+        def convert_portion():
+            if state[prefix+"mode"] == "Grams":
+                state[prefix+"Grams"+name] = max(.001, state[prefix+"Servings"+name]*grams)
+            else:
+                state[prefix+"Servings"+name] = min(10000., max(.001, state[prefix+"Grams"+name]/grams))
+
+        mode = st.radio("Measure by", ["Servings", "Grams"], horizontal=True,
+                        key=prefix+"mode", on_change=convert_portion)
+        quantity_key = prefix+mode+name
+        if mode == "Servings":
+            count = st.number_input("Number of servings", 0.001, 10000., None if quantity_key in state else float(count), .25,
+                                    format="%.3f", key=quantity_key)
+        else:
+            weight = st.number_input("Weight in grams", min_value=0.001,
+                                     value=None if quantity_key in state else max(.001, float(count*grams)), step=5., format="%.3f",
+                                     key=quantity_key)
+            count = weight / grams if weight else 0
+        if not count or count > 10000 or count < .001:
+            st.warning("Check the weight for this serving size.")
+            return
+        old = rows[choice-1] if choice else None
+        previous = foods[old[1]][2]*old[2] if old else 0
+        projected = totals(day)[0] - previous + kcal*count
+        st.caption(f"PORTION PREVIEW   ·   {count:.3g} servings   ·   {grams*count:.1f} g")
+        for col, label, value in zip(st.columns(4), ["Calories", "Protein", "Carbs", "Fat"],
+                                     [kcal, protein, carbs, fat]):
+            col.metric(label, f"{value*count:.1f}" + (" g" if label != "Calories" else ""),
+                       border=True)
+        st.markdown(f"**Daily total after saving**  ·  {projected:,.1f} kcal")
+        target = calculate(db.get("profile"))
+        if target:
+            st.progress(min(1., max(0., projected/target[0])),
+                        text=f"{projected/target[0]:.0%} of your daily estimate")
     if st.button("Save changes" if choice else "Add to diary", type="primary", width="stretch"):
         entry = [meal, name, count]
         if choice:
@@ -239,7 +301,8 @@ def diary(day):
     for group in meals:
         items = [(n,q) for m,n,q in rows if m == group]
         if items:
-            st.markdown(f"#### {group}")
+            subtotal = sum(foods[n][2]*q for n,q in items)
+            st.markdown(f"#### {group} · {subtotal:,.1f} kcal")
             for n,q in items:
                 st.text(f"{q:g} × {n}  ·  {foods[n][2]*q:.1f} kcal")
 
@@ -297,6 +360,13 @@ def ideas():
 
 st.markdown("<style>div.stButton button,div.stFormSubmitButton button{min-height:3rem}</style>",
             unsafe_allow_html=True)
+st.markdown("""<style>
+.stMainBlockContainer {max-width: 960px; padding-top: 3.7rem}
+[data-testid="stMetric"] {background: linear-gradient(120deg,#18ad9217,#148ae008);border-radius:16px}
+[data-testid="stMetricValue"] {font-size:clamp(1.15rem,2.4vw,1.75rem)}
+div.stButton button[kind="primary"] {background:#087568;border-color:#087568;color:white}
+div.stButton button[kind="primary"]:hover {background:#055e52}
+</style>""", unsafe_allow_html=True)
 st.title("🥣 Rozana")
 st.caption("Your daily food diary  ·  Change light or dark mode under ⋮ → Settings → Theme.")
 page = st.segmented_control("Section", ["Diary","Profile","Foods","Ideas"], default="Diary",
@@ -315,6 +385,7 @@ else:
     if day:
         dashboard(day)
         diary(day)
+        trend(day)
 st.divider()
 st.caption("Portions are estimates. Oil, recipes and serving sizes vary. Use Foods for your own label values. "
            "Saved in this browser on this site only. Clearing site data deletes the diary. "
